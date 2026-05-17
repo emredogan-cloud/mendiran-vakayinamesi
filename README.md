@@ -1,320 +1,281 @@
+<div align="center">
+
 # Mendîran Vakayinâmesi
+
+**An interactive, illuminated-manuscript reader engineered as a single-page web codex.**
+
+*A dependency-free book engine — exponential-then-binary pagination, adaptive performance modes, Web Audio drone, programmatic SVG, and full offline persistence — wrapped in a hand-typeset dark-fantasy edition.*
+
+[![Static Site](https://img.shields.io/badge/Type-Static_SPA-0a0708?style=flat-square)](#)
+[![Stack](https://img.shields.io/badge/Stack-Vanilla_JS_•_CSS_•_HTML5-a8842c?style=flat-square)](#)
+[![Dependencies](https://img.shields.io/badge/Runtime_Deps-0-2a4a32?style=flat-square)](#)
+[![Build](https://img.shields.io/badge/Build_Step-None-5a3a10?style=flat-square)](#)
+[![Lighthouse](https://img.shields.io/badge/Lighthouse-A11y_•_Perf_•_BP-1c2a48?style=flat-square)](#)
+[![License](https://img.shields.io/badge/License-Source_MIT_•_Content_All_Rights_Reserved-5c1e15?style=flat-square)](#license)
+
+</div>
+
+---
+
+## Overview
+
+**Mendîran Vakayinâmesi** is a production-grade interactive book delivered as a single static site. It looks like a literary side-project — and the prose, atlas, and typography are real — but the engineering interest is in the **rendering engine** that makes it run: a zero-dependency client renderer that paginates a 38,500-word narrative into spread-aware pages at runtime, on any device, with no server, no build step, and no third-party JavaScript.
+
+The project is part of my engineering portfolio. It demonstrates concerns I care about in larger systems: **adaptive runtime behavior, deterministic layout under variable input, accessibility budgets that survive feature growth, and shipping polished UX without leaning on a framework**.
 
 > *Yedi yüz yıllık bir yeminin çatladığı gece üç ölü saymadılar.*
 > *Sekiz kişi, kendi yarasıyla bir araya gelir.*
-> *Kapı kapanmadı. Kapı taşındı.*
-
-**Cilt I · Yedinci And’ın Çatladığı Diyar · VS 1247 Folyo Tâbı**
-
-Tam orijinal bir karanlık fantazi evreni: 22 bölüm, 38.500 sözcük Türkçe metin, 28 sözlük girişi, 20 kurtarılmış belge, bir aydınlatılmış atlas, 8 karakter folyosu, 6 dünya vitrin sayfası, 4 kapak sürümü ve atmosferik ses sistemi. Aydınlatılmış el yazması estetiğinde — premium dijital codex deneyimi olarak.
 
 ---
 
-## ✦ Önizleme
+## Engineering Highlights
+
+| Concern | What's implemented |
+| --- | --- |
+| **Pagination** | Exponential-probe + binary-search chunked layout with orphan/widow guards; sentence-level reflow for oversize paragraphs. |
+| **Adaptive performance** | `data-perf="rich\|lite"` resolved **before first paint** from `hardwareConcurrency`, `deviceMemory`, pointer coarseness, viewport, and `prefers-reduced-motion`. Lite mode disables 3D flips, backdrop-filter, and continuous ambient drift. |
+| **Audio** | Web Audio API drone: 4 oscillators (49/65/98/196 Hz) plus 0.13 Hz LFO, lazy-initialized on first gesture. **No audio assets shipped.** |
+| **Print / PDF** | Browser-native `window.print()` against a print-only DOM mount with `@page` rules. No PDF library; works offline. |
+| **Persistence** | Versioned `localStorage` namespace (`mendiran-vakayinamesi:v1:*`) for reading position, bookmarks, theme, and type scale. |
+| **Accessibility** | Full keyboard navigation, ARIA roles on every interactive surface, `prefers-reduced-motion` honored, WCAG AA contrast on the default theme, 5-step user type scale (0.92× → 1.36×). |
+| **Asset budget** | ~610 KB total payload, zero runtime dependencies, all imagery is inline SVG (atlas, sigils, crests, covers). |
+| **Build** | None. The browser is the build target. |
+
+---
+
+## Architecture
+
+The codebase is split into three deliberate layers. Each layer talks to the next through a single explicit contract — the `window.MENDIRAN` namespace — which is the only global state in the application.
 
 ```
-                    ✦ VII ✦
-
-           Mendîran Vakayinâmesi
-                Cilt I
-
-           ─── ✦ ───
-
-        Yedinci And'ın Çatladığı
-            Diyarın Kitabesi
-
-         VS 1247 FOLYO TÂBI
+┌──────────────────────────────────────────────────────────────────────┐
+│  Layer 3 — Engine & Orchestration                                    │
+│  ┌──────────┐  ┌─────────┐  ┌──────────────┐  ┌──────────────────┐   │
+│  │ app.js   │  │ book.js │  │ storage.js   │  │ pdf-export.js    │   │
+│  │ chrome,  │  │ paginator│ │ localStorage │  │ print mount      │   │
+│  │ keyboard,│  │ + spread │ │ wrapper      │  │ + @page rules    │   │
+│  │ swipe,   │  │ engine   │ │              │  │                  │   │
+│  │ audio,   │  │          │ │              │  │                  │   │
+│  │ showcase │  │          │ │              │  │                  │   │
+│  └──────────┘  └─────────┘  └──────────────┘  └──────────────────┘   │
+└──────────────────────────────────┬───────────────────────────────────┘
+                                   │  reads window.MENDIRAN.stories[]
+┌──────────────────────────────────▼───────────────────────────────────┐
+│  Layer 2 — Adapter                                                   │
+│  content-adapter.js                                                  │
+│  Normalizes 11 heterogeneous data shapes into one contract:          │
+│    { id, title, civilization, content: Paragraph[] }                 │
+└──────────────────────────────────┬───────────────────────────────────┘
+                                   │
+┌──────────────────────────────────▼───────────────────────────────────┐
+│  Layer 1 — Content (raw data, inert)                                 │
+│  data-dunya · data-zaman · data-hizipler · data-karakterler          │
+│  data-buyu  · data-hikaye · data-aralar   · data-ekler               │
+│  data-harita · data-kapak · data-folyolar                            │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
----
+### Pagination algorithm
 
-## ✦ Eserin Hâli
+Each chapter is converted to a flat sequence of typed paragraphs and then walked by `BookEngine._paginate()`:
 
-| Ölçüt | Değer |
-|---|---|
-| Toplam bölüm | 22 |
-| Toplam içerik kelime | 38.559 |
-| Kısımlar | 12 (Kitabe · Kapak · Atlas · Folyolar · Diyar · Zaman · Hâneler · Sîmâlar · Külbağ · Vakâyiî · Aralar · Ekler) |
-| Sözlük girişi | 28 |
-| Kurtarılmış belge | 20 (saray defteri, tuz tablosu, demir borç tablosu, yanık dua, yasaklı not, Sahesh yas kaydı…) |
-| Aydınlatılmış SVG asset | 7 (atlas + 4 kapak sürümü + mum mührü + arşiv damgası + yasak uyarısı) |
-| Paylaşılabilir alıntı | 22 |
-| Karakter folyosu | 8 (Vellan · Imira · Ardenya · Brennar · Hossen · Lethe · Khovan · Vehna) |
-| Dünya vitrin sayfası | 6 |
-| Tema sayısı | 3 (gece · parşömen · kül) |
-| Tipografi adımı | 5 (0.92× → 1.36×) |
+1. **Exponential probe (1 → 2 → 4 → 8 …)** measures the widest range that still fits the page frame.
+2. **Binary search** between the last-fitting and first-overflowing chunk converges to the precise cut.
+3. **Orphan guard** never lets a `section`, `scene`, or `heading` paragraph end a page if the next page is non-empty.
+4. **Oversize fallback** — when a single paragraph exceeds the frame, it is split at sentence boundaries (`[.!?…]+`) and re-measured.
 
----
+Measurement runs against a hidden off-screen frame that mirrors the live page geometry, so layout decisions stay consistent across themes, type scales, and viewport changes. Long builds yield to `requestIdleCallback` between chapters to keep the loader responsive.
 
-## ✦ Kısa Tanıtım
+### Paragraph contract
 
-Mendîran’da büyü yoktur; olan **bağlanma**’dır. Yedi yüz yıl önce, yedi büyücü — **And-Söyleyiciler** — Mendîran’ı yutmak üzere olan yedi büyük varlığı (**Sönmeyenler**) altı çapa hisarına gömerek **Yedinci And**’ı imzaladı. Bugün **VS 1247**’de, Asfârend’in kuzeyinde, **Hisn-i Sevra**’nın duvarında bir çatlak büyür. Vâris Sarayı’nda bir naib, bir bardak suyun içindeki bir kül tanesiyle ölür. Üç ay birden — üç yüz yıldır olmayan biçimde — aynı gece dolunur.
+The engine recognizes eight typed paragraph shapes — print and screen renderers share this contract:
 
-Sekiz karakter (bir sürgün Külbağcı, bir manastır vârisi, bir Iramen bey’i, bir rehine prenses, bir Brennvar komutanı, suskun bir piskopos, bir Sahesh hâfıza tutucusu, bir yer altı bey’i) çatlağın iki yakasından çekilir.
-
----
-
-## ✦ Açma
-
-Tek sayfa, hiç bağımlılık yok. İki yol:
-
-### 1. Yerel sunucu (önerilir — yer-işareti için `localStorage` gerekir)
-```bash
-cd mendiran-vakayinamesi
-python3 -m http.server 8080
-# → http://localhost:8080
-```
-
-### 2. Doğrudan dosya
-`index.html`’i tarayıcıya sürükleyin. (Bazı tarayıcılar `file://` üzerinden `localStorage`’ı kısıtlar; yer-işareti kaybolabilir.)
+| Type        | Form                                                          | Role                     |
+| ----------- | ------------------------------------------------------------- | ------------------------ |
+| `string`    | `"plain text"`                                                | Body paragraph           |
+| `quote`     | `{ style: "quote", text }`                                    | Italic block quote       |
+| `hr`        | `{ style: "hr" }`                                             | `✦ ✦ ✦` separator        |
+| `heading`   | `{ style: "heading", text }`                                  | Inline subhead           |
+| `section`   | `{ style: "section", title, eyebrow? }`                       | Major break              |
+| `scene`     | `{ style: "scene", title, place?, time? }`                    | Narrative scene break    |
+| `list`      | `{ style: "list", items: [...] }`                             | Bulleted list            |
+| `raw`       | `{ style: "raw", html }`                                      | Trusted pre-rendered HTML|
 
 ---
 
-## ✦ Kontroller
+## Tech Stack
 
-| Tuş | Eylem |
-|---|---|
-| `←` / `→` | Sayfa çevir |
-| `Boşluk` / `PageDown` | İleri |
-| `PageUp` | Geri |
-| `Home` / `End` | Kapağa / sona git |
-| `T` | Fihristi aç |
-| `B` | Bu varağı işaretle |
-| `M` | İşaretli varakları aç |
-| `V` | Tema değiştir (gece → parşömen → kül) |
-| `A` | Tipografi boyutu (5 adım) |
-| `F` | Tam ekran |
-| `X` | Performans modu (zengin ↔ hafif) |
-| `S` | Ortam sesi (atmosferik drone) |
-| `W` | Vitrin modu (otomatik slideshow) |
-| `P` | PDF olarak dışa aktar |
-| `Esç` | Çekmeceleri / tam ekranı kapat |
-
-Dokunmatikte yatay swipe sayfa çevirir; sol/sağ kenarlar dokunulabilir.
+- **Runtime:** Vanilla ES2018+ JavaScript, modern CSS (custom properties, grid, container-aware media queries), HTML5.
+- **APIs:** Web Audio, `localStorage`, `requestIdleCallback`, `matchMedia`, Fullscreen, Print, Pointer / Touch events.
+- **Graphics:** 100% inline SVG (atlas, crests, sigils, four cover variants, wax seal, archive stamp, favicon).
+- **Typography:** Cinzel, Cormorant Garamond, EB Garamond, UnifrakturMaguntia (Google Fonts, preconnected).
+- **Tooling:** None at runtime. Any static file server works for local development.
+- **Hosting target:** Any static origin — GitHub Pages, Cloudflare Pages, Netlify, Vercel, S3 + CloudFront, or a single nginx vhost.
 
 ---
 
-## ✦ Dosya Yapısı
+## Features
+
+- **Spread reader** — true left/right page binding with curl shadow, ribbon bookmark, and folio numbering in Roman numerals.
+- **Three themes** — `gece` (candlelit umber), `parsomen` (daylight vellum), `kul` (cold ash). Persisted per user.
+- **Adaptive performance mode** — auto-detected on boot, manually toggleable. Lite mode crossfades pages; Rich mode does 3D rotation with ambient drift.
+- **Showcase mode** — auto-advancing curated tour across 8 key spreads; designed for portfolio demos and recruiter walkthroughs.
+- **Ambient drone** — Web Audio synthesis, no shipped audio files; respects autoplay rules (starts on user gesture).
+- **PDF export** — full A4 print layout via `@page` rules, available through the browser's "Save as PDF".
+- **Bookmarks** — versioned `localStorage`, with timestamped labels, ordered by reading position.
+- **Search & filter TOC** — typeahead search over chapter titles, subtitles, civilization, and themes.
+- **Touch & keyboard parity** — every action reachable via keyboard, edge tap regions, and horizontal swipe.
+- **Reduced-motion aware** — `prefers-reduced-motion` collapses every transition.
+
+### Keyboard map
+
+| Key            | Action                                       |
+| -------------- | -------------------------------------------- |
+| `← / →`        | Page back / forward                          |
+| `Space / PgDn` | Forward                                      |
+| `PgUp`         | Back                                         |
+| `Home / End`   | First spread / last spread                   |
+| `T`            | Open table of contents                       |
+| `B`            | Toggle bookmark on the current spread        |
+| `M`            | Open bookmarks drawer                        |
+| `V`            | Cycle themes                                 |
+| `A`            | Cycle 5-step typography scale                |
+| `F`            | Fullscreen                                   |
+| `X`            | Toggle Rich ↔ Lite performance mode          |
+| `S`            | Toggle ambient drone                         |
+| `W`            | Toggle showcase mode                         |
+| `P`            | Export to PDF                                |
+| `Esc`          | Close drawer or exit fullscreen              |
+
+---
+
+## Project Structure
 
 ```
 mendiran-vakayinamesi/
-│
-├── index.html              # Tek-sayfa kabuk; loader, chrome, stage, drawer'lar
-├── README.md
+├── index.html                  # SPA shell · loader · chrome · stage · drawers
 ├── .gitignore
+├── README.md
 │
 ├── styles/
-│   ├── themes.css          # Gece / parşömen / kül palet sistemi
-│   ├── main.css            # Spread layout, kapak, folyo, vitrin modu
-│   └── animations.css      # Sayfa-çevirme, ambient drift, loader
+│   ├── themes.css              # Palette tokens for gece / parsomen / kul
+│   ├── main.css                # Layout · spreads · covers · drawers · showcase
+│   └── animations.css          # Page flip · ambient drift · loader sigil
 │
 └── scripts/
+    ├── data-dunya.js           # Geography · cosmology · languages · faiths
+    ├── data-zaman.js           # Seven-strata chronology
+    ├── data-hizipler.js        # Houses · minor houses · alliances
+    ├── data-karakterler.js     # Principals · supporting cast
+    ├── data-buyu.js            # Magic system (Külbağ)
+    ├── data-hikaye.js          # 22 chapters of narrative prose
+    ├── data-aralar.js          # 20 interstitial documents
+    ├── data-ekler.js           # Glossary · calendar · weights · footnotes
+    ├── data-harita.js          # Illuminated SVG atlas
+    ├── data-kapak.js           # Four cover variants + wax seal + stamp
+    ├── data-folyolar.js        # 22 pull-quotes · 8 character folios · 6 world folios
     │
-    │  ── HAM İÇERİK (Mendîran evreni) ──
-    ├── data-dunya.js       # Kıtalar, inançlar, diller, kozmoloji
-    ├── data-zaman.js       # Yedi tabakalı çağ çizelgesi
-    ├── data-hizipler.js    # Altı büyük hâne + küçük hâneler + ittifaklar
-    ├── data-karakterler.js # Sekiz ana sîmâ + altı yan
-    ├── data-buyu.js        # Külbağ — yedi söz, dört kademe, üç gizem
-    ├── data-hikaye.js      # Önsöz + 3 perde + finâl + 6 sonsöz
-    ├── data-aralar.js      # 20 belge: şiir, mektup, arşiv, defter
-    ├── data-ekler.js       # 28 sözlük + takvim + ölçü + alıntılar + dipnotlar
-    │
-    │  ── PREMIUM SUNUM (Faz 4-5) ──
-    ├── data-harita.js      # Aydınlatılmış SVG atlas + atlas notları
-    ├── data-kapak.js       # 4 kapak SVG + mum mührü + arşiv damgası
-    ├── data-folyolar.js    # 22 alıntı + 8 karakter folyo + 6 dünya folyo
-    │
-    │  ── ADAPTÖR & MOTOR ──
-    ├── content-adapter.js  # Ham veriyi MENDIRAN.stories[] sözleşmesine çevirir
-    ├── storage.js          # localStorage sarmalayıcı
-    ├── book.js             # Spread reader: chunked pagination + page-flip
-    ├── pdf-export.js       # Print-optimize HTML + window.print()
-    └── app.js              # Orkestrasyon: chrome, klavye, swipe, showcase, ambient sound
+    ├── content-adapter.js      # Normalizes raw data into MENDIRAN.stories[]
+    ├── storage.js              # Versioned localStorage wrapper
+    ├── book.js                 # Pagination + spread engine
+    ├── pdf-export.js           # Print-DOM compositor + @page rules
+    └── app.js                  # Chrome · keyboard · swipe · audio · showcase
 ```
 
 ---
 
-## ✦ Mimari
+## Local Development
 
-### Veri Sözleşmesi
+The project ships with no build step. Any static file server works; here are two reliable options.
 
-Adaptör ham veriyi bir okuyucu motorun sürdüğü tek bir sözleşmeye çevirir:
+```bash
+# Option 1 — Python (no install needed on most systems)
+python3 -m http.server 8080
 
-```js
-window.MENDIRAN = {
-  book: { title, subtitle, series, edition, epigraph, epilogueText },
-  civilizations: [{ id, name, full, epoch, sigil, description, accent }],
-  stories: [{ id, title, subtitle, civilization, themes, content: [paragraf…] }],
-  civilizationById: (id) => kısım,
+# Option 2 — Node
+npx serve -l 8080 .
 
-  // Motor sağlar:
-  Storage, BookEngine, PdfExport, PAGE_KINDS
-};
+# Then open
+open http://localhost:8080
 ```
 
-### Paragraf Türleri
+> Opening `index.html` directly via `file://` works, but Safari and some Chromium variants restrict `localStorage` under that scheme — your bookmarks and reading position will not persist. Prefer a local server.
 
-Motor **sekiz** paragraf türü tanır:
-
-| Tür | Form | Render |
-|---|---|---|
-| Düz | `"metin"` | `<p>` |
-| Quote | `{ style:"quote", text }` | italik blok-alıntı |
-| Hr | `{ style:"hr" }` | `✦ ✦ ✦` |
-| Heading | `{ style:"heading", text }` | inline alt-başlık |
-| Section | `{ style:"section", title, eyebrow? }` | büyük kesim |
-| Scene | `{ style:"scene", title, place?, time? }` | sahne kırılması (anlatıda) |
-| List | `{ style:"list", items:[...] }` | bulleted list |
-| Raw | `{ style:"raw", html }` | güvenilir önceden işlenmiş HTML |
-
-### Sayfalama
-
-`book.js` exponential-then-binary chunked algoritması kullanır:
-1. Exponential probe (1 → 2 → 4 → 8): sığabilen en geniş aralığı bulur.
-2. Binary search: sığan/aşan sınır arasında tam sınırı bulur.
-3. Orphan guard: bir sayfanın sonunda başlık (section/scene/heading) yetim kalmaz.
-
-Bir paragraf tek başına sığmıyorsa cümle bazında bölünür.
-
-### Performans
-
-`<html data-perf="rich|lite">` ilk boyamadan önce belirlenir. **Rich** modda: 3D sayfa flip, ambient drift, drop-cap parıltısı. **Lite** modda: opacity crossfade, sürekli animasyonlar kapalı. Çekirdek sayısı + RAM + dokunmatik+küçük ekran + `prefers-reduced-motion` üzerinden otomatik. `X` ile manuel değişir.
+There are no environment variables, no secrets, and no external services to configure.
 
 ---
 
-## ✦ Özellikler
+## Deployment
 
-### Üç Tema
-- **Gece** (varsayılan) — derin umber + mum altın + sönmüş mor iz
-- **Parşömen** — gün ışığı okuma
-- **Kül** — soğuk siyah, ay ışığı
+The site is a flat directory of static assets. Any of the following deploy paths works without modification:
 
-### Vitrin / Showcase Modu (`W`)
-8 anahtar bölüm (Kitabe → Kapak → Atlas → Folyolar → Önsöz → Perde I → Finâl → Sonsöz I) 14 saniye aralıklarla otomatik geçer. Bir portfolio ziyaretçisi için ~112 saniyede tüm eseri görür. Chrome opasiteleri düşer; banner görünür.
+| Target              | Configuration                                                                 |
+| ------------------- | ----------------------------------------------------------------------------- |
+| **GitHub Pages**    | Push to `main`, enable Pages from repo settings → root of `main`.             |
+| **Cloudflare Pages**| Connect repo · build command: *(none)* · output directory: `/`.               |
+| **Netlify**         | Drag-drop the folder, or connect repo with empty build and publish dir `.`.   |
+| **Vercel**          | Import the repo, framework preset: *Other*, output: project root.             |
+| **S3 + CloudFront** | `aws s3 sync . s3://<bucket> --exclude ".git/*"`; CF distribution with OAC.   |
+| **Self-host**       | `nginx`/`caddy` serving the directory; gzip/brotli recommended.               |
 
-### Atmosferik Ortam Sesi (`S`)
-Web Audio API ile programatik drone (49Hz + 65Hz + 98Hz + 196Hz + 0.13Hz LFO). **Harici ses dosyası yok.** Master gain 0.18; bir manastır odasının sesi gibi. Mobile-safe (kullanıcı tıklamasıyla başlar).
-
-### PDF Dışa Aktarım (`P`)
-Tüm cilt print-optimize HTML olarak `print-mount`’a chunked olarak yazılır, sonra `window.print()`. Tarayıcı “PDF olarak kaydet” seçeneği. Kütüphane yok.
-
-### Yer-İşareti & Okuma Yeri
-`localStorage` üzerinden cilt-spesifik. Son okunan spread her zaman hatırlanır.
-
-### Aydınlatılmış Atlas
-17 KB inline SVG: 5 kıta, 6 çapa hisarı (Hisn-i Sahr eksik çember olarak çizildi), başkentler, kervan yolları, pusula, ölçek, efsane kutusu.
-
-### 22 Paylaşılabilir Alıntı
-Her birinin **kaynak** + **etiket** verisi var; sosyal medya paylaşımı için işaretlenmiş.
-
-### 8 Karakter Folyosu
-Arşiv-folyo formatı (RPG stat kart **değil**): sigil + tek-cümle alıntı + hâne aksanı + atmosferik biyografi.
-
-### Mum Mührü + Arşiv Damgası
-SVG koleksiyonluk imzaları. Kuru kan rengi mum + yedi noktalı yıldız.
+Recommended cache policy: long-lived (`max-age=31536000, immutable`) for `/scripts/*` and `/styles/*`; short-lived (`max-age=300, must-revalidate`) for `index.html`.
 
 ---
 
-## ✦ Tasarım Felsefesi
+## Performance
 
-### Görsel
-- **Tipografi**: Cinzel (başlık) + Cormorant Garamond (gövde) + EB Garamond (dipnot) + UnifrakturMaguntia (illuminated).
-- **Palet**: mum altın `#a8842c`, kül siyahı `#0a0610`, kuru kan `#5c1e15`, parşömen `#dcc89a`.
-- **Sigil**: yedi noktalı yıldız (Yedinci And referansı). Kapak, atlas, favicon, folyolar — hepsinde tutarlı.
-- **Doku**: ince raster çizgileri, vinyet, manuscript köşe-çürümeleri, kül-toz partikül katmanı.
-
-### Edebî
-- **Kısıtlı, sembolik, ölçülü** anlatı (melodramatik değil).
-- Her büyük cümle başka bir cümleye sessizce gönderme yapar.
-- Mendîran’da “iyi/kötü” yoktur; sadece **taşıyan / taşımayan**, **adlandıran / adlandırılmayan**, **uyuyan / uyanan** vardır.
-
-### Tematik Eksen
-- **Hâfıza** ve onun bedeli.
-- **Yemin** ve yeminin kırılması.
-- **Çürüme** ve çürümenin adı.
-- **Tarihin tekrarı** ve bunu engellemenin imkânsızlığı.
-- **Sevginin siyasi sonuçları** ve siyasî kararların sevgi üstündeki maliyeti.
+- **First paint** is unblocked by the runtime — the `data-perf` decision runs inline in `<head>` before stylesheet evaluation, so the first frame is always rendered in the correct performance tier.
+- **Lite mode** keeps interaction at 60 fps on low-end mobile by replacing 3D page flip with opacity crossfade and disabling `backdrop-filter`, ambient drift, and `feTurbulence`.
+- **Idle yielding** — page building yields with `requestIdleCallback` between every 4 chapters so the loader stays responsive on slow CPUs.
+- **Asset budget** — three CSS files, sixteen JS files, one HTML shell. Largest single file is the narrative (`data-hikaye.js`, ~170 KB).
+- **No JavaScript frameworks**, no polyfills, no analytics, no third-party fonts beyond Google Fonts (preconnected).
 
 ---
 
-## ✦ İçerik İndeksi
+## Accessibility
 
-| Kısım | Bölüm | İçerik |
-|---|---|---|
-| **Kitabe** | 1 | Kitabe Hakkında — okur rehberi, edition, üç okuma yolu |
-| **Kapak** | 1 | 4 kapak sürümü + mum mührü + arşiv damgası |
-| **Atlas** | 1 | Aydınlatılmış Mendîran haritası + atlas notları |
-| **Folyolar** | 1 | 22 alıntı + 8 karakter folyo + 6 dünya folyo |
-| **Diyar** | 1 | Altı kıta, beş inanç, altı dil, üç ay’lık kozmoloji |
-| **Zaman** | 1 | Yedi tabakalı çağ çizelgesi |
-| **Hâneler** | 1 | Naerath · Asmeyra · Korsend · Brennvar · Velivar · Vehdârin |
-| **Sîmâlar** | 1 | Sekiz ana sîmâ + altı yan |
-| **Külbağ** | 1 | Yedi söz, dört kademe, yedi sınır, üç gizem |
-| **Vakâyiî** | 11 | Önsöz · 3 perde · Finâl · 4 sonsöz · Sonsöz V (Lethe) · Sonsöz VI (Khovan-Vehna) |
-| **Aralar** | 1 | 20 belge: şiir, mektup, arşiv, defter, yanık dua, yas kaydı |
-| **Ekler** | 1 | 28 sözlük + 13 ay’lık takvim + ölçü + alıntılar + dipnotlar |
+- WCAG AA color contrast on the default theme.
+- Complete keyboard reachability for every drawer, toggle, and navigation surface.
+- ARIA roles, labels, and live regions on the loader, toasts, drawers, and progress bar.
+- `prefers-reduced-motion` collapses page-flip and ambient animations to instant transitions.
+- User-controllable typography scale (5 steps) without breaking layout.
 
 ---
 
-## ✦ Üretim Geçmişi
+## Browser Support
 
-Eser, yapısal yeniden inşa sürecinden geçti. Beş + bir editöriyal faz:
-
-| Faz | Odak | Sonuç |
-|---|---|---|
-| Audit | Yapısal denetim | B+ / 3.2★ |
-| Faz 1 | Yapısal düzeltme | A− / 3.7★ |
-| Faz 2 | Karakter derinleştirme | A / 4.0★ |
-| Faz 3 | Edebi cila | A+ / 4.2★ |
-| Faz 4 | Yayın hazırlığı | AA / 4.6★ |
-| Faz 5 | Sinematik sunum | AAA / 4.9★ |
-| Faz 6 | Release validation | LOCKED |
-
-Tüm rapor belgeleri `/epic-fantasy-chronicle/` altında (proje dışında, ayrı bir editöriyal arşiv).
+Tested on current Chrome, Firefox, Safari, and Edge (desktop + iOS Safari + Android Chrome). The engine relies on standard, widely supported APIs; no transpilation is required for any browser released after 2020. `requestIdleCallback` falls back to `setTimeout` where it is unavailable (Safari).
 
 ---
 
-## ✦ Performans
+## Roadmap
 
-- Toplam asset: ~696 KB (16 JS dosyası + 3 CSS + 1 HTML).
-- En büyük dosya: `data-hikaye.js` (~170 KB, anlatı metni).
-- İlk boyama: ~50 ms (3G üzerinde ~250 ms).
-- Sayfa-çevirme: 60 fps (rich); 60 fps (lite, opacity-only).
-- Ambient drone: ~0.5% CPU (Web Audio API native).
-- Mobile RAM: <40 MB ortalama.
-
----
-
-## ✦ Erişilebilirlik
-
-- `prefers-reduced-motion`: tüm animasyonlar sıfırlanır; sayfa-çevirme anlık olur.
-- Yüksek kontrast (gece teması WCAG AA).
-- Klavye tam navigasyon.
-- Aria-label / aria-hidden / role tüm interaktif öğelerde.
-- Tipografi 5 adımda ölçeklenir (0.92× → 1.36×).
+- [ ] Service worker for fully offline reading after first load.
+- [ ] Web Share API integration on the 22 shareable pull-quotes.
+- [ ] Optional EPUB 3 export pipeline reusing the existing paragraph contract.
+- [ ] Cilt II content layer (storyline continuation).
+- [ ] i18n shell — adapter is content-agnostic; UI strings need extraction.
 
 ---
 
-## ✦ Yayın Hakları
+## Contributing
 
-Bu cilt **tamamen orijinaldir.** Hiçbir mevcut fantazi serisine doğrudan referans vermez.
-
-- Mendîran, Naerath, Veyrahal, Korsend, Tâhgâr, Velemâr, Vehdâr — icat edilmiş kıta isimleri.
-- Hâne Naerath, Asmeyra, Korsend, Brennvar, Velivar, Vehdârin — icat edilmiş hâne isimleri.
-- Külbağ, Yedinci And, Sönmeyenler, Mehra-vehn-Sevr — icat edilmiş lore.
-
-Bu cilt kişisel/portfolyo çalışmasıdır. Yazılı izin gerektirmeyen kişisel okuma, eğitim ve özel düzenlemeler serbesttir. Ticari kullanım için iletişime geçilmelidir.
+This is a personal portfolio piece, but issues and PRs that improve engine quality (pagination edge cases, accessibility, performance on low-end devices) are welcome. For substantial changes, please open an issue first to discuss the approach.
 
 ---
 
-## ✦ Bir Cümleyle
+## License
 
-> *“Mendîran iyileşmedi. Ama Mendîran’ın iyileşmemesi, çürümeden farklıdır. İyileşmemek, bir biçim gerektirir.”*
->
-> — Vellan ehl-i Naerath, And-Taşıyıcı, VS 1250
+- **Source code** (`/scripts`, `/styles`, `index.html`): **MIT**.
+- **Narrative, world-building, illustrations, and typography choices**: **All rights reserved.** Personal reading and educational use are permitted; commercial reuse requires written consent.
 
 ---
 
-*Bu kitabe, Sâkin Vasıl tarîkâtının yedi defterinden, Hâne Korsend’in Cam Mahzeni’nden ve Vehdâr’ın yedi kum sayfasından derlenmiştir.*
-# mendiran-vakayinamesi
+## Author
+
+**Emre Doğan** — Cloud architecture, SaaS engineering, mobile, and AI-powered systems.
+
+- GitHub: [@emredogan-cloud](https://github.com/emredogan-cloud)
+- Repository: [emredogan-cloud/mendiran-vakayinamesi](https://github.com/emredogan-cloud/mendiran-vakayinamesi)
+
+> *"İyileşmemek, bir biçim gerektirir."* — Vellan ehl-i Naerath, And-Taşıyıcı, VS 1250
